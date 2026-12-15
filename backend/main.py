@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import storage
 from dotenv import load_dotenv
 from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from observability import (
     ACTIVE_CONNECTIONS,
@@ -145,6 +146,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title='Alia API', version='0.2.0', lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware('http')
@@ -389,6 +391,11 @@ if STATIC_DIR:
     def frontend_asset(asset_path: str):
         candidate = (STATIC_DIR / asset_path).resolve()
         if STATIC_DIR in candidate.parents and candidate.is_file():
-            cache = 'public, max-age=31536000, immutable' if asset_path.startswith('assets/') else 'no-cache'
+            if asset_path.startswith('assets/'):
+                cache = 'public, max-age=31536000, immutable'
+            elif candidate.suffix.lower() in {'.vrm', '.jpg', '.jpeg', '.png', '.svg', '.webp'}:
+                cache = 'public, max-age=604800'
+            else:
+                cache = 'no-cache'
             return FileResponse(candidate, headers={'Cache-Control': cache})
         return FileResponse(STATIC_DIR / 'index.html', headers={'Cache-Control': 'no-cache'})

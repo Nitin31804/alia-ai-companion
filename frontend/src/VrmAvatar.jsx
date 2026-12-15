@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader'
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm'
+import { fetchVrmBuffer } from './vrmCache'
 
 function AvatarModel({ vrm, isSpeaking, emotion }) {
   // Animation loop
@@ -83,39 +84,55 @@ function AvatarModel({ vrm, isSpeaking, emotion }) {
 export default function VrmAvatar({ isSpeaking, emotion }) {
   const [vrm, setVrm] = useState(null)
   const [failed, setFailed] = useState(false)
+  const [progress, setProgress] = useState(0)
 
   useEffect(() => {
     let disposed = false
     let model
     const loader = new GLTFLoader()
     loader.register((parser) => new VRMLoaderPlugin(parser))
-    
-    loader.load(
-      '/model.vrm',
-      (gltf) => {
-        if (disposed) { VRMUtils.deepDispose(gltf.scene); return }
-        const loadedVrm = gltf.userData.vrm
-        if (!loadedVrm) { VRMUtils.deepDispose(gltf.scene); setFailed(true); return }
-        model = loadedVrm
-        VRMUtils.removeUnnecessaryVertices(gltf.scene)
-        VRMUtils.removeUnnecessaryJoints(gltf.scene)
-        
-        loadedVrm.scene.rotation.y = 0 
-        
-        // Let the VRM handle its own T-Pose / A-Pose natively
-        // Some models break if we force manual bone rotations on boot
 
-        setVrm(loadedVrm)
-      },
-      undefined,
-      () => { if (!disposed) setFailed(true) }
-    )
-    return () => { disposed = true; if (model) VRMUtils.deepDispose(model.scene) }
+    const { promise, unsubscribe } = fetchVrmBuffer((pct) => {
+      if (!disposed) setProgress(pct)
+    })
+
+    promise
+      .then((buffer) => {
+        if (disposed) return
+        loader.parse(
+          buffer.slice(0),
+          '/',
+          (gltf) => {
+            if (disposed) { VRMUtils.deepDispose(gltf.scene); return }
+            const loadedVrm = gltf.userData.vrm
+            if (!loadedVrm) { VRMUtils.deepDispose(gltf.scene); setFailed(true); return }
+            model = loadedVrm
+            VRMUtils.removeUnnecessaryVertices(gltf.scene)
+            VRMUtils.removeUnnecessaryJoints(gltf.scene)
+
+            loadedVrm.scene.rotation.y = 0
+            setVrm(loadedVrm)
+          },
+          () => { if (!disposed) setFailed(true) }
+        )
+      })
+      .catch(() => { if (!disposed) setFailed(true) })
+
+    return () => {
+      disposed = true
+      unsubscribe()
+      if (model) VRMUtils.deepDispose(model.scene)
+    }
   }, [])
 
   return (
     <div style={{ width: '100%', height: '100%', pointerEvents: 'none', zIndex: 5 }}>
-      {(!vrm || failed) && <div className="avatar-fallback"><img src="/elara_new.jpg" alt="Alia avatar" /><span>{failed ? 'Avatar unavailable' : 'Loading avatar...'}</span></div>}
+      {(!vrm || failed) && (
+        <div className="avatar-fallback">
+          <img src="/elara_new.jpg" alt="Alia avatar" />
+          <span>{failed ? 'Avatar unavailable' : progress > 0 ? `Loading 3D avatar... ${progress}%` : 'Loading 3D avatar...'}</span>
+        </div>
+      )}
       {/* Zoomed in closer to Z=3.1 and tilted slightly down to perfectly fit her large on a portrait mobile screen */}
       <Canvas camera={{ position: [0, -0.1, 3.1], fov: 40 }} gl={{ alpha: true }}>
         <ambientLight intensity={Math.PI} color="#ffffff" />

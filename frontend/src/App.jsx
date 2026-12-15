@@ -1,9 +1,21 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Copy, Download, ImagePlus, LoaderCircle, Menu, MessageSquare, Mic, MicOff, Moon, Pencil, Plus, Radio, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Square, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react'
 import { defaultServer, loadWorkspace, migrateWorkspace, newSecret, newSession, saveWorkspace, validateServer } from './storage'
+import { fetchVrmBuffer } from './vrmCache'
 import './App.css'
 
-const VoiceMode = lazy(() => import('./VoiceMode'))
+const loadVoiceMode = () => import('./VoiceMode')
+const VoiceMode = lazy(loadVoiceMode)
+let livePrefetched = false
+function prefetchLiveMode() {
+  if (livePrefetched || import.meta.env.MODE === 'test') return
+  livePrefetched = true
+  void loadVoiceMode()
+  if (typeof fetch === 'function') {
+    const { promise } = fetchVrmBuffer()
+    promise.catch(() => { livePrefetched = false })
+  }
+}
 const uid = () => crypto.randomUUID()
 function IconButton({ label, Icon, onClick, extra }) {
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick} {...extra}><Icon size={18} /></button>
@@ -90,6 +102,11 @@ function Workspace({ initial }) {
   )
   useEffect(() => { activeRef.current = active }, [active])
   useEffect(() => { liveRef.current = live }, [live])
+  useEffect(() => {
+    if (import.meta.env.MODE === 'test') return
+    const timer = setTimeout(prefetchLiveMode, 1800)
+    return () => clearTimeout(timer)
+  }, [])
   useEffect(() => {
     if (!copied) return
     const t = setTimeout(() => setCopied(null), 2000)
@@ -310,12 +327,12 @@ function Workspace({ initial }) {
     </aside>
     <main className="main-panel">
       <header className="topbar"><div className="topbar-start"><IconButton label={'Open conversations'} Icon={Menu} onClick={() => setSidebar(true)} extra={{ className: 'icon-button mobile-only' }} /><div className="brand-mark"><img src="/elara_new.jpg" alt="" /><div><span>Alia</span><small>AI companion</small></div></div></div>
-        <div className="topbar-actions"><button type="button" className="icon-button theme-switch" aria-label="Toggle color theme" title="Toggle color theme" onClick={toggleTheme}><Sun className="theme-icon-light" size={18} /><Moon className="theme-icon-dark" size={18} /></button><IconButton label={data.settings.voiceReplies ? 'Mute voice replies' : 'Enable voice replies'} Icon={data.settings.voiceReplies ? Volume2 : VolumeX} onClick={() => { audio.current?.pause(); update(p => ({ ...p, settings: { ...p.settings, voiceReplies: !p.settings.voiceReplies } })) }} extra={{ 'aria-pressed': data.settings.voiceReplies }} /><button type="button" className="live-mode-pill" aria-label="Open live mode" title="Open 3D Voice Mode" onClick={openLive}><Radio size={15} /><span>Live 3D</span></button><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /><button className={`connection-pill ${connected ? 'connected' : connection === 'connecting' ? 'connecting' : 'disconnected'}`} title={connected ? 'Connected' : 'Reconnect'} aria-label={connected ? 'Connected' : 'Reconnect'} onClick={() => { stop(); setReconnect(n => n + 1) }}><span className="status-beacon" aria-hidden="true" />{connection === 'connecting' ? <LoaderCircle className="spin" size={15} /> : connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span>{connected ? 'Online' : connection === 'connecting' ? 'Connecting' : 'Offline'}</span></button></div>
+        <div className="topbar-actions"><button type="button" className="icon-button theme-switch" aria-label="Toggle color theme" title="Toggle color theme" onClick={toggleTheme}><Sun className="theme-icon-light" size={18} /><Moon className="theme-icon-dark" size={18} /></button><IconButton label={data.settings.voiceReplies ? 'Mute voice replies' : 'Enable voice replies'} Icon={data.settings.voiceReplies ? Volume2 : VolumeX} onClick={() => { audio.current?.pause(); update(p => ({ ...p, settings: { ...p.settings, voiceReplies: !p.settings.voiceReplies } })) }} extra={{ 'aria-pressed': data.settings.voiceReplies }} /><button type="button" className="live-mode-pill" aria-label="Open live mode" title="Open 3D Voice Mode" onMouseEnter={prefetchLiveMode} onFocus={prefetchLiveMode} onClick={openLive}><Radio size={15} /><span>Live 3D</span></button><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /><button className={`connection-pill ${connected ? 'connected' : connection === 'connecting' ? 'connecting' : 'disconnected'}`} title={connected ? 'Connected' : 'Reconnect'} aria-label={connected ? 'Connected' : 'Reconnect'} onClick={() => { stop(); setReconnect(n => n + 1) }}><span className="status-beacon" aria-hidden="true" />{connection === 'connecting' ? <LoaderCircle className="spin" size={15} /> : connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span>{connected ? 'Online' : connection === 'connecting' ? 'Connecting' : 'Offline'}</span></button></div>
       </header>
       <section className="conversation-panel">
         <div className="conversation-header"><div><span className="eyebrow">Your space</span><h1>{active?.title || 'New conversation'}</h1></div><span className="assistant-state" role="status">{busy ? <><LoaderCircle className="spin" size={14} /> Replying</> : 'Ready when you are'}</span></div>
         <div className="message-feed" ref={feed} role="log" aria-label="Conversation" onScroll={() => { const el = feed.current; shouldScroll.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
-          {!active?.messages.length ? <div className="empty-state"><div className="avatar-halo"><img src="/elara_new.jpg" alt="Alia avatar" /></div><span className="eyebrow badge-pill"><Sparkles size={12} aria-hidden="true" /> A little room to think</span><h2>Hey. How are you, really?</h2><p>Big ideas, small wins, or a day you need to talk through.</p><div className="starter-grid">{[{ tag: 'Reflect', text: 'Help me untangle a thought' }, { tag: 'Plan', text: 'Let\'s plan something good' }, { tag: 'Unwind', text: 'I just want to talk' }].map(item => <button type="button" className="starter-card" key={item.text} onClick={() => { changeSession(active.id, s => ({ ...s, draft: item.text })); composerRef.current?.focus() }}><span className="starter-tag">{item.tag}</span><span className="starter-copy"><span>{item.text}</span><ArrowUp size={15} /></span></button>)}<button type="button" className="starter-card starter-card-live" onClick={openLive}><span className="starter-tag">3D Voice</span><span className="starter-copy"><span>Talk with Alia in Live 3D mode</span><Radio size={15} /></span></button></div></div> : <>
+          {!active?.messages.length ? <div className="empty-state"><div className="avatar-halo"><img src="/elara_new.jpg" alt="Alia avatar" /></div><span className="eyebrow badge-pill"><Sparkles size={12} aria-hidden="true" /> A little room to think</span><h2>Hey. How are you, really?</h2><p>Big ideas, small wins, or a day you need to talk through.</p><div className="starter-grid">{[{ tag: 'Reflect', text: 'Help me untangle a thought' }, { tag: 'Plan', text: 'Let\'s plan something good' }, { tag: 'Unwind', text: 'I just want to talk' }].map(item => <button type="button" className="starter-card" key={item.text} onClick={() => { changeSession(active.id, s => ({ ...s, draft: item.text })); composerRef.current?.focus() }}><span className="starter-tag">{item.tag}</span><span className="starter-copy"><span>{item.text}</span><ArrowUp size={15} /></span></button>)}<button type="button" className="starter-card starter-card-live" onMouseEnter={prefetchLiveMode} onFocus={prefetchLiveMode} onClick={openLive}><span className="starter-tag">3D Voice</span><span className="starter-copy"><span>Talk with Alia in Live 3D mode</span><Radio size={15} /></span></button></div></div> : <>
             {active.messages.map(message => <article className={`message-row ${message.sender}`} key={message.id}>
               {message.sender === 'ai' && <img className="message-avatar" src="/elara_new.jpg" alt="Alia" />}
               <div className="message-content"><div className="message-bubble">{message.image && <img className="message-image" src={`data:image/jpeg;base64,${message.image}`} alt="Attached image" />}<span>{message.text}</span>{message.status === 'streaming' && <span className="cursor-dot" />}</div>
