@@ -3,6 +3,16 @@ import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import './index.css'
 
+try {
+  const savedScheme = localStorage.getItem('alia-color-scheme')
+  const meta = document.querySelector('meta[name="color-scheme"]')
+  if (meta && (savedScheme === 'light' || savedScheme === 'dark')) {
+    meta.content = savedScheme
+  }
+} catch {
+  /* Ignore storage restrictions */
+}
+
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);

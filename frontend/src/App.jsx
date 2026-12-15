@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Copy, Download, ImagePlus, LoaderCircle, Menu, MessageSquare, Mic, MicOff, Pencil, Plus, Radio, RefreshCw, Search, Settings, ShieldCheck, Square, Trash2, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react'
+import { ArrowUp, Check, Copy, Download, ImagePlus, LoaderCircle, Menu, MessageSquare, Mic, MicOff, Moon, Pencil, Plus, Radio, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Square, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react'
 import { defaultServer, loadWorkspace, migrateWorkspace, newSecret, newSession, saveWorkspace, validateServer } from './storage'
 import './App.css'
 
@@ -73,6 +73,7 @@ function Workspace({ initial }) {
   const recognition = useRef(null)
   const liveRef = useRef(false)
   const fileInput = useRef(null)
+  const composerRef = useRef(null)
   const feed = useRef(null)
   const shouldScroll = useRef(true)
   const saveQueue = useRef(Promise.resolve())
@@ -81,8 +82,28 @@ function Workspace({ initial }) {
   const sessions = data.sessions.filter(s => s.server === data.settings.server)
   const active = sessions.find(s => s.id === activeId) || sessions[0]
   const activeRef = useRef(active)
+  const waitingFirstToken = Boolean(
+    busy &&
+      active &&
+      busy.chat_session_id === active.id &&
+      !active.messages.some(m => m.turnId === busy.session_id && m.sender === 'ai')
+  )
   useEffect(() => { activeRef.current = active }, [active])
   useEffect(() => { liveRef.current = live }, [live])
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(null), 2000)
+    return () => clearTimeout(t)
+  }, [copied])
+  useEffect(() => {
+    const onStorage = event => {
+      if (event.key !== 'alia-color-scheme') return
+      const meta = document.querySelector('meta[name="color-scheme"]')
+      if (meta) meta.content = event.newValue === 'light' || event.newValue === 'dark' ? event.newValue : 'light dark'
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const update = useCallback(fn => {
     const next = fn(dataRef.current)
@@ -249,6 +270,30 @@ function Workspace({ initial }) {
 
   function openSettings() { setSettingsDraft(data.settings); setConsent(data.settings.consent); setAccessCode(token); setSettingsOpen(true) }
   function openLive() { if (!data.settings.consent) { openSettings(); return }; audio.current?.pause(); recognition.current?.abort(); setLive(true) }
+  function toggleTheme() {
+    const meta = document.querySelector('meta[name="color-scheme"]')
+    if (!meta) return
+    const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
+    const systemScheme = systemDark ? 'dark' : 'light'
+    let stored = null
+    try {
+      const val = localStorage.getItem('alia-color-scheme')
+      if (val === 'light' || val === 'dark') stored = val
+    } catch { /* ignore */ }
+    const current = stored || systemScheme
+    const target = current === 'dark' ? 'light' : 'dark'
+    try {
+      if (target === systemScheme) {
+        localStorage.removeItem('alia-color-scheme')
+        meta.content = 'light dark'
+      } else {
+        localStorage.setItem('alia-color-scheme', target)
+        meta.content = target
+      }
+    } catch {
+      meta.content = target
+    }
+  }
 
   return <div className="app-shell">
     {sidebar && <button className="sidebar-scrim" aria-label="Close sidebar" onClick={() => setSidebar(false)} />}
@@ -265,32 +310,38 @@ function Workspace({ initial }) {
     </aside>
     <main className="main-panel">
       <header className="topbar"><div className="topbar-start"><IconButton label={'Open conversations'} Icon={Menu} onClick={() => setSidebar(true)} extra={{ className: 'icon-button mobile-only' }} /><div className="brand-mark"><img src="/elara_new.jpg" alt="" /><div><span>Alia</span><small>AI companion</small></div></div></div>
-        <div className="topbar-actions"><IconButton label={data.settings.voiceReplies ? 'Mute voice replies' : 'Enable voice replies'} Icon={data.settings.voiceReplies ? Volume2 : VolumeX} onClick={() => { audio.current?.pause(); update(p => ({ ...p, settings: { ...p.settings, voiceReplies: !p.settings.voiceReplies } })) }} extra={{ 'aria-pressed': data.settings.voiceReplies }} /><IconButton label={'Open live mode'} Icon={Radio} onClick={openLive} /><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /><button className={`connection-pill ${connected ? 'connected' : connection === 'connecting' ? 'connecting' : 'disconnected'}`} title={connected ? 'Connected' : 'Reconnect'} aria-label={connected ? 'Connected' : 'Reconnect'} onClick={() => { stop(); setReconnect(n => n + 1) }}>{connection === 'connecting' ? <LoaderCircle className="spin" size={16} /> : connected ? <Wifi size={16} /> : <WifiOff size={16} />}<span>{connected ? 'Online' : connection === 'connecting' ? 'Connecting' : 'Offline'}</span></button></div>
+        <div className="topbar-actions"><button type="button" className="icon-button theme-switch" aria-label="Toggle color theme" title="Toggle color theme" onClick={toggleTheme}><Sun className="theme-icon-light" size={18} /><Moon className="theme-icon-dark" size={18} /></button><IconButton label={data.settings.voiceReplies ? 'Mute voice replies' : 'Enable voice replies'} Icon={data.settings.voiceReplies ? Volume2 : VolumeX} onClick={() => { audio.current?.pause(); update(p => ({ ...p, settings: { ...p.settings, voiceReplies: !p.settings.voiceReplies } })) }} extra={{ 'aria-pressed': data.settings.voiceReplies }} /><button type="button" className="live-mode-pill" aria-label="Open live mode" title="Open 3D Voice Mode" onClick={openLive}><Radio size={15} /><span>Live 3D</span></button><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /><button className={`connection-pill ${connected ? 'connected' : connection === 'connecting' ? 'connecting' : 'disconnected'}`} title={connected ? 'Connected' : 'Reconnect'} aria-label={connected ? 'Connected' : 'Reconnect'} onClick={() => { stop(); setReconnect(n => n + 1) }}><span className="status-beacon" aria-hidden="true" />{connection === 'connecting' ? <LoaderCircle className="spin" size={15} /> : connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span>{connected ? 'Online' : connection === 'connecting' ? 'Connecting' : 'Offline'}</span></button></div>
       </header>
       <section className="conversation-panel">
         <div className="conversation-header"><div><span className="eyebrow">Your space</span><h1>{active?.title || 'New conversation'}</h1></div><span className="assistant-state" role="status">{busy ? <><LoaderCircle className="spin" size={14} /> Replying</> : 'Ready when you are'}</span></div>
         <div className="message-feed" ref={feed} role="log" aria-label="Conversation" onScroll={() => { const el = feed.current; shouldScroll.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
-          {!active?.messages.length ? <div className="empty-state"><img src="/elara_new.jpg" alt="Alia avatar" /><span className="eyebrow">A little room to think</span><h2>Hey. How are you, really?</h2><p>Big ideas, small wins, or a day you need to talk through.</p><div className="starter-list">{['Help me untangle a thought', 'Let\'s plan something good', 'I just want to talk'].map(text => <button key={text} onClick={() => changeSession(active.id, s => ({ ...s, draft: text }))}>{text}<ArrowUp size={15} /></button>)}</div></div> : active.messages.map(message => <article className={`message-row ${message.sender}`} key={message.id}>
-            {message.sender === 'ai' && <img className="message-avatar" src="/elara_new.jpg" alt="Alia" />}
-            <div className="message-content"><div className="message-bubble">{message.image && <img className="message-image" src={`data:image/jpeg;base64,${message.image}`} alt="Attached image" />}<span>{message.text}</span>{message.status === 'streaming' && <span className="cursor-dot" />}</div>
-              <div className="message-meta"><time>{new Date(message.createdAt || active.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{message.sender === 'user' && <span>{message.status === 'pending' ? 'Sending' : message.status === 'failed' ? 'Reply failed' : message.status === 'interrupted' ? 'Interrupted' : 'Sent'}</span>}
-                <IconButton label={copied === message.id ? 'Copied' : 'Copy message'} Icon={copied === message.id ? Check : Copy} onClick={async () => { try { await navigator.clipboard.writeText(message.text); setCopied(message.id) } catch { setNotice('Clipboard is unavailable in this browser.') } }} />
-                {message.sender === 'user' && ['failed', 'interrupted'].includes(message.status) && message.turnId && <IconButton label={'Retry message'} Icon={RefreshCw} onClick={() => send(message.text, message.image, false, message)} extra={{ disabled: !!busy || !connected }} />}
-              </div>{message.error && message.sender === 'user' && <p className="message-error">{message.error}</p>}</div>
-          </article>)}
+          {!active?.messages.length ? <div className="empty-state"><div className="avatar-halo"><img src="/elara_new.jpg" alt="Alia avatar" /></div><span className="eyebrow badge-pill"><Sparkles size={12} aria-hidden="true" /> A little room to think</span><h2>Hey. How are you, really?</h2><p>Big ideas, small wins, or a day you need to talk through.</p><div className="starter-grid">{[{ tag: 'Reflect', text: 'Help me untangle a thought' }, { tag: 'Plan', text: 'Let\'s plan something good' }, { tag: 'Unwind', text: 'I just want to talk' }].map(item => <button type="button" className="starter-card" key={item.text} onClick={() => { changeSession(active.id, s => ({ ...s, draft: item.text })); composerRef.current?.focus() }}><span className="starter-tag">{item.tag}</span><span className="starter-copy"><span>{item.text}</span><ArrowUp size={15} /></span></button>)}<button type="button" className="starter-card starter-card-live" onClick={openLive}><span className="starter-tag">3D Voice</span><span className="starter-copy"><span>Talk with Alia in Live 3D mode</span><Radio size={15} /></span></button></div></div> : <>
+            {active.messages.map(message => <article className={`message-row ${message.sender}`} key={message.id}>
+              {message.sender === 'ai' && <img className="message-avatar" src="/elara_new.jpg" alt="Alia" />}
+              <div className="message-content"><div className="message-bubble">{message.image && <img className="message-image" src={`data:image/jpeg;base64,${message.image}`} alt="Attached image" />}<span>{message.text}</span>{message.status === 'streaming' && <span className="cursor-dot" />}</div>
+                <div className="message-meta"><time>{new Date(message.createdAt || active.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{message.sender === 'user' && <span>{message.status === 'pending' ? 'Sending' : message.status === 'failed' ? 'Reply failed' : message.status === 'interrupted' ? 'Interrupted' : 'Sent'}</span>}
+                  <IconButton label={copied === message.id ? 'Copied' : 'Copy message'} Icon={copied === message.id ? Check : Copy} onClick={async () => { try { await navigator.clipboard.writeText(message.text); setCopied(message.id) } catch { setNotice('Clipboard is unavailable in this browser.') } }} />
+                  {message.sender === 'user' && ['failed', 'interrupted'].includes(message.status) && message.turnId && <IconButton label={'Retry message'} Icon={RefreshCw} onClick={() => send(message.text, message.image, false, message)} extra={{ disabled: !!busy || !connected }} />}
+                </div>{message.error && message.sender === 'user' && <p className="message-error">{message.error}</p>}</div>
+            </article>)}
+            {waitingFirstToken && <article className="message-row ai typing-row" aria-label="Alia is typing">
+              <img className="message-avatar" src="/elara_new.jpg" alt="Alia" />
+              <div className="message-content"><div className="message-bubble typing-bubble"><span className="typing-dots" aria-hidden="true"><span /><span /><span /></span><span className="visually-hidden">Alia is thinking</span></div></div>
+            </article>}
+          </>}
         </div>
       </section>
       <div className="composer-shell">
-        {(notice || storageError) && <div className="notice" role="status"><span>{storageError || notice}</span><IconButton label={'Dismiss notice'} Icon={X} onClick={() => setNotice('')} extra={{ disabled: !!storageError }} /></div>}
+        {(notice || storageError) && <div className="notice" role="status"><span>{storageError || notice}</span><div className="notice-actions">{!storageError && /settings|beta/i.test(notice) && <button type="button" className="notice-cta" onClick={openSettings}>Open Settings</button>}<IconButton label={'Dismiss notice'} Icon={X} onClick={() => setNotice('')} extra={{ disabled: !!storageError }} /></div></div>}
         {active?.attachment && <div className="attachment-preview"><img src={`data:image/jpeg;base64,${active.attachment}`} alt="Selected attachment" /><IconButton label={'Remove attachment'} Icon={X} onClick={() => changeSession(active.id, s => ({ ...s, attachment: null }))} /></div>}
         <form className="composer" onSubmit={e => { e.preventDefault(); send(active?.draft || '', active?.attachment) }}>
           <input ref={fileInput} type="file" accept="image/*" hidden onChange={async e => { const file = e.target.files?.[0]; e.target.value = ''; if (!file) return; const id = active.id; try { const image = await normalizeImage(file); changeSession(id, s => ({ ...s, attachment: image })) } catch (error) { setNotice(error.message) } }} />
           <IconButton label={imagesEnabled ? 'Attach image' : 'Image understanding is unavailable on this server'} Icon={ImagePlus} onClick={() => fileInput.current.click()} extra={{ disabled: !imagesEnabled }} />
-          <textarea aria-label="Message Alia" rows={2} maxLength={12000} value={active?.draft || ''} placeholder="What's on your mind?" onChange={e => changeSession(active.id, s => ({ ...s, draft: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(active?.draft || '', active?.attachment) } }} />
+          <textarea ref={composerRef} aria-label="Message Alia" rows={2} maxLength={12000} value={active?.draft || ''} placeholder="What's on your mind?" onChange={e => changeSession(active.id, s => ({ ...s, draft: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(active?.draft || '', active?.attachment) } }} />
           <IconButton label={dictating ? 'Stop dictation' : 'Dictate message'} Icon={dictating ? MicOff : Mic} onClick={dictate} extra={{ 'aria-pressed': dictating }} />
-          {busy ? <IconButton label={'Stop reply'} Icon={Square} onClick={stop} extra={{ className: 'send-button' }} /> : <button className="send-button" type="submit" aria-label="Send message" title="Send message" disabled={!active?.draft?.trim() && !active?.attachment}><ArrowUp size={22} /></button>}
+          {busy ? <IconButton label={'Stop reply'} Icon={Square} onClick={stop} extra={{ className: 'send-button' }} /> : <button className="send-button" type="submit" aria-label="Send message" title="Send message" disabled={!active?.draft?.trim() && !active?.attachment}><ArrowUp size={20} /></button>}
         </form>
-        <div className="composer-footer"><span>Alia is AI and can make mistakes.</span><button onClick={openSettings}>Privacy & settings</button></div>
+        <div className="composer-footer"><span>Alia is AI and can make mistakes.</span><div className="footer-right"><span className="shortcut-hint">Enter to send · Shift+Enter for new line</span><button type="button" onClick={openSettings}>Privacy &amp; settings</button></div></div>
       </div>
     </main>
     {settingsOpen && <Modal title="Make it your space" onClose={() => setSettingsOpen(false)}><form className="settings-form" onSubmit={applySettings}>
