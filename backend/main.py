@@ -87,6 +87,7 @@ RENDER_ORIGIN = os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')
 if RENDER_ORIGIN:
     ORIGINS.add(normalize_origin(RENDER_ORIGIN))
 BETA_TOKEN = os.getenv('BETA_ACCESS_TOKEN', '')
+PUBLIC_DEMO = os.getenv('PUBLIC_DEMO', '').lower() in {'1', 'true', 'yes'}
 STATIC_DIR = Path(os.getenv('ALIA_STATIC_DIR', '')).resolve() if os.getenv('ALIA_STATIC_DIR') else None
 MAX_FRAME = 2_000_000
 ID_PATTERN = r'^[a-zA-Z0-9_-]{1,100}$'
@@ -137,8 +138,8 @@ limits = Limits()
 @asynccontextmanager
 async def lifespan(app):
     if os.getenv('APP_ENV') == 'production':
-        if len(BETA_TOKEN) < 32 or '*' in ORIGINS or not ORIGINS or any(not o.startswith('https://') for o in ORIGINS):
-            raise RuntimeError('Production requires a 32+ character beta token and explicit HTTPS origins.')
+        if (not PUBLIC_DEMO and len(BETA_TOKEN) < 32) or '*' in ORIGINS or not ORIGINS or any(not o.startswith('https://') for o in ORIGINS):
+            raise RuntimeError('Production requires a 32+ character beta token (unless PUBLIC_DEMO=true) and explicit HTTPS origins.')
         if not os.getenv('GROQ_API_KEY'):
             raise RuntimeError('Production requires GROQ_API_KEY.')
     storage.init_db()
@@ -174,6 +175,7 @@ def health():
         'status': 'ok',
         'providers': provider_status(),
         'retention_days': storage.retention_days(),
+        'public_demo': PUBLIC_DEMO,
     }
 
 
@@ -205,10 +207,18 @@ def infer_emotion(text: str) -> str:
     return strongest if scores[strongest] else 'neutral'
 
 
+def client_ip_from_socket(socket: WebSocket) -> str:
+    forwarded = socket.headers.get('x-forwarded-for', '')
+    parts = [part.strip() for part in forwarded.split(',') if part.strip()]
+    if parts:
+        return parts[-1]
+    return socket.client.host if socket.client else 'unknown'
+
+
 @app.websocket('/ws/chat')
 async def chat(socket: WebSocket):
     origin = socket.headers.get('origin')
-    ip = socket.client.host if socket.client else 'unknown'
+    ip = client_ip_from_socket(socket)
 
     async def reject(reason):
         logger.warning('WebSocket rejected (%s)', reason)
@@ -325,14 +335,14 @@ async def chat(socket: WebSocket):
         if not isinstance(secret, str) or not re.fullmatch(r'[a-f0-9]{64}', secret) or not isinstance(token, str):
             await reject('invalid authentication payload')
             return
-        if BETA_TOKEN and not hmac.compare_digest(token, BETA_TOKEN):
+        if not PUBLIC_DEMO and BETA_TOKEN and not hmac.compare_digest(token, BETA_TOKEN):
             await emit('auth_error', content='Enter a valid beta access code in Settings.')
             await reject('invalid beta access code')
             return
         owner = hashlib.sha256(secret.encode()).hexdigest()
         authenticated = True
         ACTIVE_CONNECTIONS.inc()
-        await emit('ready', images=bool(os.getenv('GEMINI_API_KEY') and os.getenv('GEMINI_MODEL')))
+        await emit('ready', images=bool(os.getenv('GEMINI_API_KEY') and os.getenv('GEMINI_MODEL')), public_demo=PUBLIC_DEMO)
         while True:
             raw = await socket.receive_text()
             if len(raw) > MAX_FRAME:

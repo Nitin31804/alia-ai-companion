@@ -32,6 +32,8 @@ class ApiTests(unittest.TestCase):
         self.env.start()
         self.token = patch.object(main, 'BETA_TOKEN', '')
         self.token.start()
+        self.demo = patch.object(main, 'PUBLIC_DEMO', False)
+        self.demo.start()
         main.limits = main.Limits()
         self.client = TestClient(main.app)
         self.client.__enter__()
@@ -40,6 +42,7 @@ class ApiTests(unittest.TestCase):
         for context in reversed(self.sockets):
             context.__exit__(None, None, None)
         self.client.__exit__(None, None, None)
+        self.demo.stop()
         self.token.stop()
         self.env.stop()
         self.temp.cleanup()
@@ -219,6 +222,47 @@ class ApiTests(unittest.TestCase):
         with storage.connection() as db:
             count = db.execute("SELECT COUNT(*) FROM turns WHERE chat='old-chat'").fetchone()[0]
         self.assertEqual(count, 0)
+
+    def test_public_demo_bypasses_beta_token_and_keeps_rate_limits(self):
+        with patch.object(main, 'BETA_TOKEN', 'secret-beta-code'), patch.object(main, 'PUBLIC_DEMO', True):
+            self.assertTrue(self.client.get('/health').json()['public_demo'])
+            with self.client.websocket_connect(
+                '/ws/chat',
+                headers={'origin': 'http://127.0.0.1:5173', 'x-forwarded-for': '203.0.113.1, 198.51.100.7'},
+            ) as socket:
+                socket.send_json({'client_secret': 'b' * 64})
+                ready = socket.receive_json()
+                self.assertEqual(ready['type'], 'ready')
+                self.assertTrue(ready['public_demo'])
+                owner = hashlib.sha256(('b' * 64).encode()).hexdigest()
+                for _ in range(15):
+                    main.limits.allow(('chat', owner), 15)
+                socket.send_json(self.message())
+                events = self.collect(socket)
+                self.assertEqual(events[0]['type'], 'error')
+                self.assertEqual(events[-1]['status'], 'error')
+
+    def test_production_lifespan_allows_public_demo_without_beta_token(self):
+        async def run_lifespan():
+            async with main.lifespan(main.app):
+                pass
+
+        with (
+            patch.dict(os.environ, {'APP_ENV': 'production', 'GROQ_API_KEY': 'test-key'}),
+            patch.object(main, 'ORIGINS', {'https://alia-ai-companion.onrender.com'}),
+            patch.object(main, 'BETA_TOKEN', ''),
+            patch.object(main, 'PUBLIC_DEMO', True),
+        ):
+            asyncio.run(run_lifespan())
+
+        with (
+            patch.dict(os.environ, {'APP_ENV': 'production', 'GROQ_API_KEY': 'test-key'}),
+            patch.object(main, 'ORIGINS', {'https://alia-ai-companion.onrender.com'}),
+            patch.object(main, 'BETA_TOKEN', ''),
+            patch.object(main, 'PUBLIC_DEMO', False),
+        ):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(run_lifespan())
 
 
 if __name__ == '__main__':

@@ -78,6 +78,7 @@ function Workspace({ initial }) {
   const [live, setLive] = useState(false)
   const [dictating, setDictating] = useState(false)
   const [imagesEnabled, setImagesEnabled] = useState(false)
+  const [publicDemo, setPublicDemo] = useState(false)
   const [consent, setConsent] = useState(data.settings.consent)
   const [copied, setCopied] = useState(null)
   const socketRef = useRef(null)
@@ -157,7 +158,7 @@ function Workspace({ initial }) {
         let packet
         try { packet = JSON.parse(event.data) } catch { setNotice('An unreadable server response was received.'); return }
         const { type, chat_session_id: chatId, session_id: turnId } = packet
-        if (type === 'ready') { clearTimeout(authTimer); attempt = 0; setConnection('connected'); setImagesEnabled(packet.images); return }
+        if (type === 'ready') { clearTimeout(authTimer); attempt = 0; setConnection('connected'); setImagesEnabled(packet.images); setPublicDemo(Boolean(packet.public_demo)); return }
         if (['auth_error', 'protocol_error', 'delete_error'].includes(type)) { setNotice(packet.content); clearTimeout(deleteTimer.current); return }
         if (type === 'chat_deleted') {
           clearTimeout(deleteTimer.current)
@@ -323,7 +324,7 @@ function Workspace({ initial }) {
         <IconButton label={'Rename conversation'} Icon={Pencil} onClick={() => { setRenameTarget(s); setRenameValue(s.title) }} />
         <IconButton label={'Delete conversation'} Icon={Trash2} onClick={() => setDeleteTarget(s)} />
       </div>)}</div>
-      <div className="sidebar-footer"><span className="beta-label">PRIVATE BETA</span><div><IconButton label={'Export conversations'} Icon={Download} onClick={exportChats} /><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /></div></div>
+      <div className="sidebar-footer"><span className="beta-label">{publicDemo ? 'PUBLIC DEMO' : 'PRIVATE BETA'}</span><div><IconButton label={'Export conversations'} Icon={Download} onClick={exportChats} /><IconButton label={'Settings and privacy'} Icon={Settings} onClick={openSettings} /></div></div>
     </aside>
     <main className="main-panel">
       <header className="topbar"><div className="topbar-start"><IconButton label={'Open conversations'} Icon={Menu} onClick={() => setSidebar(true)} extra={{ className: 'icon-button mobile-only' }} /><div className="brand-mark"><img src="/elara_new.jpg" alt="" /><div><span>Alia</span><small>AI companion</small></div></div></div>
@@ -364,7 +365,7 @@ function Workspace({ initial }) {
     {settingsOpen && <Modal title="Make it your space" onClose={() => setSettingsOpen(false)}><form className="settings-form" onSubmit={applySettings}>
       <label>Speech language<select value={settingsDraft.language} onChange={e => setSettingsDraft(s => ({ ...s, language: e.target.value }))}><option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="hi-IN">Hindi</option></select></label>
       <label className="check-row"><input type="checkbox" checked={settingsDraft.voiceReplies} onChange={e => setSettingsDraft(s => ({ ...s, voiceReplies: e.target.checked }))} /> Read replies aloud</label>
-      <label>Beta access code<input type="password" autoComplete="off" value={accessCode} onChange={e => setAccessCode(e.target.value)} placeholder="Only needed for a protected beta" /></label>
+      {!publicDemo && <label>Beta access code<input type="password" autoComplete="off" value={accessCode} onChange={e => setAccessCode(e.target.value)} placeholder="Only needed for a protected beta" /></label>}
       <details><summary>Connection</summary><label>Server address<input type="url" required value={settingsDraft.server} onChange={e => setSettingsDraft(s => ({ ...s, server: e.target.value }))} /></label><button type="button" className="text-button" onClick={() => setSettingsDraft(s => ({ ...s, server: defaultServer() }))}>Use default server</button></details>
       <div className="privacy-copy"><ShieldCheck size={20} /><h3>Your conversations & data</h3><p>Messages go to the selected server and Groq to create replies. Attached images and camera captures go to Google when image understanding is enabled. Spoken replies use Microsoft's speech service; dictation may use your browser or device speech provider.</p><p>Chats and attachments are saved in this browser. Completed text conversations and image descriptions are also stored on the server. Delete a conversation to remove it from this browser and the active server database. Provider retention and backups are separate.</p><p>This beta uses a private browser identity, without account recovery or cross-device sync. Clearing site data removes access to your server history. Export first.</p></div>
       <label className="check-row"><input required type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I agree to this data processing.</label>
