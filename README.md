@@ -12,10 +12,10 @@
 
 ![Alia conversation workspace](docs/alia-workspace.png)
 
-Alia is a multimodal AI companion with streamed text chat, optional image
-understanding, voice interaction, and a responsive VRM avatar. The repository describes
-the implementation that actually runs: it does not claim Whisper, MongoDB, or retrieval-
-augmented generation.
+Alia is a multimodal AI companion with streamed text chat, owner-scoped **hybrid RAG**
+memory (SQLite FTS5 BM25 + optional Gemini embeddings), optional image understanding,
+voice interaction, and a responsive VRM avatar. The repository describes the
+implementation that actually runs: it does not claim Whisper or MongoDB.
 
 ## What is implemented
 
@@ -143,15 +143,28 @@ npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-## Conversation history—not RAG
+## Long-term memory (Free Hybrid RAG)
 
-The API supplies the latest ten stored messages for continuity. Completed turns are
-scoped to a SHA-256 digest of a random browser secret and duplicate request IDs return
-the saved response. `ALIA_RETENTION_DAYS` defaults to 30; set it to a value from 1 to
-3650, or deliberately use `0` for indefinite retention.
+Alongside the latest 10 turns in the current chat for immediate continuity, Alia runs
+**owner-scoped hybrid retrieval** across older turns and past conversations with zero
+extra paid infrastructure:
 
-This is short conversation history, not semantic retrieval or RAG. There are no
-embeddings, vector database, or claims of long-term relevance-ranked memory.
+- **Lexical retrieval (always on, `$0`):** Built-in **SQLite FTS5** (`porter unicode61`,
+  BM25 ranking) indexes each completed turn inside `turns_fts`.
+- **Semantic retrieval (optional, free tier):** When `GEMINI_API_KEY` is configured,
+  Alia embeds turns with **Google Gemini** (`gemini-embedding-001`, 256-dim compact
+  `FLOAT32` BLOB vectors inside SQLite) and computes cosine similarity in pure Python
+  (no PyTorch/NumPy overhead on Render's 512 MB free tier).
+- **Rank fusion & safety:** Rankings are merged with **Reciprocal Rank Fusion (RRF)**,
+  strictly filtered by `owner` (SHA-256 digest of the browser secret), deduplicated
+  against the recent 10-turn sliding window, and injected inside untrusted
+  `<retrieved_memories>` delimiters.
+- **Deletion & retention:** `delete_chat` and `purge_expired_turns` remove matching rows
+  from `turns`, `turns_fts`, and `turn_embeddings` (`PRAGMA secure_delete=ON`).
+  `ALIA_RETENTION_DAYS` defaults to 30 (1–3650, or `0` for indefinite retention).
+
+Without `GEMINI_API_KEY`, retrieval gracefully falls back to FTS5 keyword search (`rag: "fts"`);
+with it, both lexical and semantic search run (`rag: "hybrid"`).
 
 ## Verification
 
@@ -202,7 +215,7 @@ controlled measurement procedure and reporting rules.
 - Browser/device speech recognition availability and privacy behavior vary by platform.
 - Avatar emotion uses a documented keyword heuristic, and lip movement is procedural
   rather than phoneme- or amplitude-driven.
-- Recent-message history is not RAG and has no semantic retrieval evaluation.
+- Hybrid RAG uses SQLite FTS5 + optional Gemini embeddings (256-dim) stored in local SQLite; no offline retrieval benchmark suite is bundled yet.
 - Provider calls incur external latency, retention, availability, and cost considerations.
 - Bundled visual assets must be license-checked before public distribution.
 

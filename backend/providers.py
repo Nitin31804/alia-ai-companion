@@ -23,6 +23,10 @@ class SpeechProvider(Protocol):
     async def synthesize(self, text: str, language: str) -> str: ...
 
 
+class EmbeddingProvider(Protocol):
+    async def embed(self, text: str) -> list[float] | None: ...
+
+
 class GroqChatProvider:
     async def stream(self, history: list[dict[str, str]]) -> AsyncIterator[str]:
         key = os.getenv("GROQ_API_KEY")
@@ -115,9 +119,37 @@ class EdgeSpeechProvider:
         return base64.b64encode(audio).decode("ascii")
 
 
+class GeminiEmbeddingProvider:
+    async def embed(self, text: str) -> list[float] | None:
+        key = os.getenv("GEMINI_API_KEY")
+        if not key:
+            return None
+        model = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+", model):
+            return None
+        trimmed = text.strip()[:4000]
+        if not trimmed:
+            return None
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent",
+                headers={"x-goog-api-key": key},
+                json={
+                    "outputDimensionality": 256,
+                    "content": {"parts": [{"text": trimmed}]},
+                },
+            )
+            response.raise_for_status()
+            values = response.json().get("embedding", {}).get("values")
+            if isinstance(values, list) and values:
+                return [float(x) for x in values]
+            return None
+
+
 chat_provider: ChatProvider = GroqChatProvider()
 image_provider: ImageProvider = GeminiImageProvider()
 speech_provider: SpeechProvider = EdgeSpeechProvider()
+embedding_provider: EmbeddingProvider = GeminiEmbeddingProvider()
 
 
 async def stream_reply(history: list[dict[str, str]]) -> AsyncIterator[str]:
@@ -133,12 +165,19 @@ async def synthesize(text: str, language: str) -> str:
     return await speech_provider.synthesize(text, language)
 
 
+async def embed_text(text: str) -> list[float] | None:
+    return await embedding_provider.embed(text)
+
+
 def provider_status() -> dict[str, bool | str]:
+    embeddings_configured = bool(os.getenv("GEMINI_API_KEY"))
     return {
         "chat": "groq",
         "chat_configured": bool(os.getenv("GROQ_API_KEY")),
         "image": "gemini",
         "image_configured": bool(os.getenv("GEMINI_API_KEY") and os.getenv("GEMINI_MODEL")),
+        "embeddings": "gemini" if embeddings_configured else "none",
+        "rag": "hybrid" if embeddings_configured else "fts",
         "speech_input": "browser_or_device",
         "speech_output": "edge_tts",
     }

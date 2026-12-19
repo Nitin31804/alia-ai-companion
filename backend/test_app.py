@@ -304,9 +304,81 @@ class ApiTests(unittest.TestCase):
                 "INSERT INTO turns(owner,chat,request,user,assistant,created_at) VALUES (?,?,?,?,?,?)",
                 ('owner', 'stale-chat', 'stale-turn', 'stale', 'stale', '2000-01-01 00:00:00'),
             )
+            tid = db.execute("SELECT id FROM turns WHERE chat='stale-chat'").fetchone()[0]
+            db.execute(
+                "INSERT INTO turns_fts(turn_id,owner,chat,content) VALUES (?,?,?,?)",
+                (tid, 'owner', 'stale-chat', 'stale stale'),
+            )
+            db.execute(
+                "INSERT INTO turn_embeddings(turn_id,owner,chat,vector) VALUES (?,?,?,?)",
+                (tid, 'owner', 'stale-chat', storage._pack_vector([1.0, 0.0, 0.0])),
+            )
         with patch.dict(os.environ, {'ALIA_RETENTION_DAYS': '1'}):
             deleted = storage.purge_expired_turns()
         self.assertEqual(deleted, 1)
+        with storage.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM turns_fts WHERE turn_id=?', (tid,)).fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_embeddings WHERE turn_id=?', (tid,)).fetchone()[0], 0)
+
+    def test_hybrid_rag_retrieval_isolation_and_injection(self):
+        owner_a = hashlib.sha256(('a' * 64).encode()).hexdigest()
+        owner_b = hashlib.sha256(('b' * 64).encode()).hexdigest()
+        # Store an older turn in chat-old with both FTS5 text and embedding
+        tid = storage.save_turn(
+            owner_a,
+            'chat-old',
+            'req-old',
+            'My favorite food in Kyoto is matcha ramen at Gion.',
+            'I will remember matcha ramen in Kyoto!',
+            embedding=[1.0, 0.0, 0.0, 0.0],
+        )
+        self.assertIsNotNone(tid)
+
+        # Lexical FTS5 cross-chat recall works for owner A
+        fts_hits = storage.retrieve_memories(owner_a, 'Where was my favorite Kyoto ramen?', limit=3)
+        self.assertEqual(len(fts_hits), 1)
+        self.assertEqual(fts_hits[0]['turn_id'], tid)
+
+        # Semantic-only recall works even with zero keyword overlap
+        sem_hits = storage.retrieve_memories(
+            owner_a,
+            'unrelated wording',
+            query_embedding=[0.98, 0.05, 0.0, 0.0],
+            limit=3,
+        )
+        self.assertEqual(len(sem_hits), 1)
+        self.assertEqual(sem_hits[0]['turn_id'], tid)
+
+        # Strict owner isolation: owner B gets ZERO memories from owner A
+        self.assertEqual(
+            storage.retrieve_memories(owner_b, 'Kyoto matcha ramen', query_embedding=[1.0, 0.0, 0.0, 0.0]),
+            [],
+        )
+
+        # WebSocket chat injects <retrieved_memories> into prompt messages
+        captured_messages = []
+
+        async def capture_reply(messages):
+            captured_messages.extend(messages)
+            yield 'Matcha ramen in Gion!'
+
+        with patch.object(main, 'stream_reply', capture_reply):
+            socket = self.connect('a' * 64)
+            socket.send_json(self.message(chat_session_id='chat-new', session_id='turn-rag', content='What was my favorite Kyoto ramen?'))
+            events = self.collect(socket)
+            self.assertEqual(events[-1]['status'], 'complete')
+        self.assertTrue(any('<retrieved_memories>' in m['content'] for m in captured_messages if m['role'] == 'system'))
+
+        # Deletion cleans turns, turns_fts, and turn_embeddings for chat-old
+        storage.delete_chat(owner_a, 'chat-old')
+        remaining_ids = {hit['turn_id'] for hit in storage.retrieve_memories(owner_a, 'Kyoto matcha ramen')}
+        self.assertNotIn(tid, remaining_ids)
+        with storage.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM turns_fts WHERE turn_id=?', (tid,)).fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_embeddings WHERE turn_id=?', (tid,)).fetchone()[0], 0)
+        # Deleting chat-new removes the follow-up turn as well
+        storage.delete_chat(owner_a, 'chat-new')
+        self.assertEqual(storage.retrieve_memories(owner_a, 'Kyoto matcha ramen'), [])
 
 
 if __name__ == '__main__':

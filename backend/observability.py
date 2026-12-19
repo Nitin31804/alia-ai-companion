@@ -40,3 +40,8 @@ TTS_GENERATION_SECONDS = Histogram(
     "alia_tts_generation_seconds",
     "Edge TTS audio generation duration",
 )
+MEMORY_RETRIEVALS = Counter(
+    "alia_memory_retrievals_total",
+    "Long-term memory snippets retrieved for RAG context",
+    ["mode"],
+)
