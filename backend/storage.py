@@ -28,6 +28,18 @@ def connection():
         db.close()
 
 
+def purge_expired_turns():
+    days = retention_days()
+    if not days:
+        return 0
+    with connection() as db:
+        cursor = db.execute(
+            "DELETE FROM turns WHERE created_at < datetime('now', ?)",
+            (f'-{days} days',),
+        )
+        return cursor.rowcount
+
+
 def init_db():
     with connection() as db:
         db.execute('PRAGMA journal_mode=WAL')
@@ -37,12 +49,7 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(owner, chat, request))''')
         db.execute('CREATE INDEX IF NOT EXISTS owner_chat ON turns(owner, chat, id)')
-        days = retention_days()
-        if days:
-            db.execute(
-                "DELETE FROM turns WHERE created_at < datetime('now', ?)",
-                (f'-{days} days',),
-            )
+    purge_expired_turns()
 
 
 def check():

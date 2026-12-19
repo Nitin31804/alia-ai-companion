@@ -264,6 +264,50 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 asyncio.run(run_lifespan())
 
+    def test_head_root_returns_200(self):
+        response = self.client.head('/')
+        self.assertEqual(response.status_code, 200)
+
+    def test_metrics_token_protection(self):
+        with patch.object(main, 'METRICS_TOKEN', 'secret-metrics-token'):
+            self.assertEqual(self.client.get('/metrics').status_code, 401)
+            self.assertEqual(
+                self.client.get('/metrics', headers={'Authorization': 'Bearer wrong'}).status_code,
+                401,
+            )
+            ok = self.client.get(
+                '/metrics',
+                headers={'Authorization': 'Bearer secret-metrics-token'},
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn('alia_chat_turns_total', ok.text)
+
+    def test_per_ip_chat_burst_limit_blocks_rotating_secrets(self):
+        ip = '198.51.100.42'
+        for _ in range(30):
+            self.assertTrue(main.limits.allow(('chat_ip', ip), 30, 60))
+        with patch.object(main, 'PUBLIC_DEMO', True):
+            with self.client.websocket_connect(
+                '/ws/chat',
+                headers={'origin': 'http://127.0.0.1:5173', 'x-forwarded-for': ip},
+            ) as socket:
+                socket.send_json({'client_secret': 'c' * 64})
+                self.assertEqual(socket.receive_json()['type'], 'ready')
+                socket.send_json(self.message())
+                events = self.collect(socket)
+                self.assertEqual(events[0]['type'], 'error')
+                self.assertEqual(events[-1]['status'], 'error')
+
+    def test_purge_expired_turns_works_without_init(self):
+        with storage.connection() as db:
+            db.execute(
+                "INSERT INTO turns(owner,chat,request,user,assistant,created_at) VALUES (?,?,?,?,?,?)",
+                ('owner', 'stale-chat', 'stale-turn', 'stale', 'stale', '2000-01-01 00:00:00'),
+            )
+        with patch.dict(os.environ, {'ALIA_RETENTION_DAYS': '1'}):
+            deleted = storage.purge_expired_turns()
+        self.assertEqual(deleted, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

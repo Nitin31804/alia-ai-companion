@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import storage
 from dotenv import load_dotenv
-from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from observability import (
@@ -87,6 +87,7 @@ RENDER_ORIGIN = os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')
 if RENDER_ORIGIN:
     ORIGINS.add(normalize_origin(RENDER_ORIGIN))
 BETA_TOKEN = os.getenv('BETA_ACCESS_TOKEN', '')
+METRICS_TOKEN = os.getenv('METRICS_TOKEN', '')
 PUBLIC_DEMO = os.getenv('PUBLIC_DEMO', '').lower() in {'1', 'true', 'yes'}
 STATIC_DIR = Path(os.getenv('ALIA_STATIC_DIR', '')).resolve() if os.getenv('ALIA_STATIC_DIR') else None
 MAX_FRAME = 2_000_000
@@ -117,12 +118,19 @@ class Limits:
         self.events = defaultdict(deque)
         self.connections = defaultdict(int)
         self.locks = set()
+        self._last_sweep = time.monotonic()
 
-    def allow(self, key, maximum=20, window=60):
-        now = time.monotonic()
+    def sweep(self, now=None):
+        now = time.monotonic() if now is None else now
         for old in list(self.events):
             if not self.events[old] or self.events[old][-1] < now - 86400:
                 del self.events[old]
+        self._last_sweep = now
+
+    def allow(self, key, maximum=20, window=60):
+        now = time.monotonic()
+        if now - self._last_sweep >= 60 or len(self.events) > 2000:
+            self.sweep(now)
         queue = self.events[key]
         while queue and queue[0] < now - window:
             queue.popleft()
@@ -135,6 +143,13 @@ class Limits:
 limits = Limits()
 
 
+async def retention_loop(interval_seconds=86400):
+    while True:
+        await asyncio.sleep(interval_seconds)
+        with suppress(Exception):
+            storage.purge_expired_turns()
+
+
 @asynccontextmanager
 async def lifespan(app):
     if os.getenv('APP_ENV') == 'production':
@@ -143,7 +158,13 @@ async def lifespan(app):
         if not os.getenv('GROQ_API_KEY'):
             raise RuntimeError('Production requires GROQ_API_KEY.')
     storage.init_db()
-    yield
+    cleanup_task = asyncio.create_task(retention_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
 
 app = FastAPI(title='Alia API', version='0.2.0', lifespan=lifespan)
@@ -179,7 +200,7 @@ def health():
     }
 
 
-@app.get('/', include_in_schema=False)
+@app.api_route('/', methods=['GET', 'HEAD'], include_in_schema=False)
 def root():
     if STATIC_DIR and (STATIC_DIR / 'index.html').is_file():
         return FileResponse(STATIC_DIR / 'index.html', headers={'Cache-Control': 'no-cache'})
@@ -187,7 +208,12 @@ def root():
 
 
 @app.get('/metrics')
-def metrics():
+def metrics(request: Request):
+    if METRICS_TOKEN:
+        auth_header = request.headers.get('authorization', '')
+        provided = auth_header[7:] if auth_header.startswith('Bearer ') else ''
+        if not hmac.compare_digest(provided, METRICS_TOKEN):
+            return Response(status_code=401)
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -377,7 +403,11 @@ async def chat(socket: WebSocket):
                 await emit('error', msg, content='A reply is already running. Stop it before sending another message.')
                 await emit('text_stream_end', msg, status='error')
                 continue
-            if not limits.allow(('chat', owner), 15) or not limits.allow(('daily', ip), 500, 86400):
+            if (
+                not limits.allow(('chat', owner), 15)
+                or not limits.allow(('chat_ip', ip), 30, 60)
+                or not limits.allow(('daily', ip), 500, 86400)
+            ):
                 await emit('error', msg, content='Usage limit reached. Please try again later.')
                 await emit('text_stream_end', msg, status='error')
                 continue
