@@ -16,10 +16,14 @@ services:
       - key: ALIA_RETENTION_DAYS
         value: "7"
       - key: ALLOWED_ORIGINS
-        value: https://alia-ai-companion.onrender.com
+        value: https://alia-ai-companion-k8d3.onrender.com
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
       - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_API_KEY
         sync: false
       - key: PUBLIC_DEMO
         value: "true"
